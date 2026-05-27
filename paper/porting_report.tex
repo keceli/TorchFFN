@@ -1,0 +1,333 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{enumitem}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!50!black,
+  urlcolor=blue!50!black,
+  citecolor=blue!50!black
+}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  framesep=4pt,
+  framerule=0.4pt,
+  rulecolor=\color{gray!50},
+  backgroundcolor=\color{gray!5},
+  keywordstyle=\color{blue!60!black}\bfseries,
+  commentstyle=\color{green!40!black}\itshape,
+  stringstyle=\color{red!60!black},
+  showstringspaces=false,
+  numbers=none,
+  language=Python,
+  aboveskip=6pt,
+  belowskip=6pt
+}
+
+\title{Porting Flood-Filling Networks from TensorFlow to PyTorch:\\
+       Architecture Audit, Reference Implementation, and Verification}
+\author{TorchFFN port — engineering report}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We audit and fix a PyTorch implementation of Google's Flood-Filling Networks
+(FFN, Januszewski \emph{et~al.}, bioRxiv 2017, doi:\href{https://doi.org/10.1101/200675}{10.1101/200675}).
+The original \texttt{TorchFFN.models.FFN3D} class diverged from the published
+TensorFlow model (\texttt{ConvStack3DFFNModel}) along seven axes that change
+the function the network computes. We introduce a faithful port,
+\texttt{ConvStack3DFFN}, that reproduces the paper's parameter count
+exactly (472{,}353 weights for the depth-9 paper configuration; 638{,}433
+for the depth-12 FIB-25 release), and a TensorFlow$\to$PyTorch checkpoint
+converter that loads the public FIB-25 checkpoint into the PyTorch model
+\emph{bit-exactly} and reproduces the native TensorFlow forward pass to
+within FP32 BLAS reduction-order noise ($<\!10^{-2}$ in probability
+space). We demonstrate training, flood-fill inference, and TF$\to$Torch
+weight transfer end-to-end in a single script,
+\texttt{examples/demo\_port.py}.
+\end{abstract}
+
+\section{Motivation}
+
+A repository named \texttt{TorchFFN} described itself as ``a port of
+Google's Flood-Filling Networks''. The user asked whether the port is
+correct, and to demonstrate training, inference, and TensorFlow$\to$PyTorch
+weight transfer. Establishing correctness requires three artefacts:
+
+\begin{enumerate}[leftmargin=*,itemsep=2pt,topsep=2pt]
+  \item A side-by-side audit against the upstream TensorFlow code
+        (\texttt{ffn/training/models/convstack\_3d.py}) and the paper's
+        ``Online methods $\to$ Architecture'' section.
+  \item A PyTorch model whose computational graph is mathematically
+        identical to the reference.
+  \item A checkpoint converter and a numerical-equivalence test against
+        a native TensorFlow forward pass on a released checkpoint.
+\end{enumerate}
+
+\section{Reference architecture}
+\label{sec:reference}
+
+The published convstack-3D FFN, as written in
+\texttt{convstack\_3d.py} and stated in the paper, has the following
+structure (FIB-25 release: depth $D=12$, features $F=32$, FoV
+$33{\times}33{\times}33$):
+
+\begin{itemize}[leftmargin=*,itemsep=2pt,topsep=2pt]
+  \item \textbf{Input:} two channels --- the raw EM patch (normalized
+        to zero mean / unit variance) and the predicted-object-map (POM)
+        in \emph{logit} form.
+  \item \textbf{Input module:}
+        $\texttt{conv0\_a}\!\to\!\mathrm{ReLU}\!\to\!\texttt{conv0\_b}$
+        (no activation after \texttt{conv0\_b}).
+  \item \textbf{Residual stack:} $D-1$ full pre-activation residual
+        blocks (He \emph{et~al.}, 2016):
+        \[
+          x \leftarrow x + \texttt{conv\_b}\bigl(\mathrm{ReLU}\bigl(\texttt{conv\_a}\bigl(\mathrm{ReLU}(x)\bigr)\bigr)\bigr).
+        \]
+  \item \textbf{Head:} final ReLU, then a $1{\times}1{\times}1$ voxel-wise
+        convolution \texttt{conv\_lom} producing one logit per voxel.
+  \item \textbf{Additive seed update:} the network output is added to
+        the input seed:
+        \[
+          \texttt{logit\_seed}_{\text{out}}
+            = \texttt{seed}_{\text{in}}
+            + \texttt{conv\_lom}\bigl(\,\cdots\,\bigr).
+        \]
+        Input and output spatial sizes are equal.
+  \item \textbf{Convolutions:} all $3{\times}3{\times}3$ with SAME
+        padding, biases used, $F$ feature maps everywhere except the
+        single-channel \texttt{conv\_lom}.
+\end{itemize}
+
+For the paper configuration $D=9$, $F=32$, this gives
+$2D - 1 + 1 = 19$ convolutional layers (the paper says ``19'')
+and exactly $472{,}353$ trainable weights (the paper says
+``472,353 trainable weights'').
+
+\section{Audit of the pre-existing port}
+\label{sec:audit}
+
+Reading \texttt{torchffn/models/ffn3d.py} against the reference revealed
+seven divergences, each of which changes the function the network
+computes:
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lll}
+\toprule
+Axis & Paper / GoogleFFN & Pre-existing \texttt{FFN3D} \\
+\midrule
+Input channels & 2 (raw + seed-logits) & 3 (raw + mask + seed) \\
+Feature width & constant 32 & ramps $32\to64\to96$ \\
+Residual style & pre-activation & post-activation \\
+Input module & two convs, ReLU in middle & single \texttt{stem} conv + ReLU \\
+Output FoV & equal to input FoV & center-cropped to e.g.\ $17^3$ \\
+Seed update & additive (\texttt{seed}\,+\,update) & none \\
+Seed representation & logits, $\mathrm{logit}(0.95)$/$\mathrm{logit}(0.05)$ & Gaussian $[0,1]$ \\
+\bottomrule
+\end{tabular}
+\caption{Seven points where the pre-existing PyTorch model diverges from
+the published TensorFlow FFN. Each row changes either the function the
+network computes or the meaning of its inputs/outputs.}
+\end{table}
+
+The cumulative effect is that the pre-existing model is incompatible
+with released FFN checkpoints (different shapes, different input
+contract), and its training/inference loops use a different protocol
+than the paper (probability-space versus logit-space seeds; cropped
+versus full-FoV outputs).
+
+\section{Faithful PyTorch port}
+\label{sec:port}
+
+We add \texttt{torchffn/models/convstack3d.py} with the class
+\texttt{ConvStack3DFFN}, mirroring \texttt{convstack\_3d.py}
+line-for-line. The forward pass is:
+
+\begin{lstlisting}
+def forward(self, raw, seed):                        # both [B, 1, D, H, W]
+    x = torch.cat([raw, seed], dim=1)                # 2-channel input
+    x = F.relu(self.conv0_a(x))
+    x = self.conv0_b(x)
+    for conv_a, conv_b in zip(self.res_a, self.res_b):
+        in_net = x
+        x = F.relu(x)
+        x = F.relu(conv_a(x))
+        x = conv_b(x)
+        x = x + in_net
+    x = F.relu(x)
+    return seed + self.conv_lom(x)                    # additive update
+\end{lstlisting}
+
+Convenience constructors expose the two configurations used in the
+paper and in the public release:
+
+\begin{lstlisting}
+def make_paper_model():   # depth=9,  features=32  -> 472,353 params
+def make_fib25_model():   # depth=12, features=32  -> 638,433 params
+\end{lstlisting}
+
+The parameter counts are checked against the paper and against the
+released checkpoint:
+
+\begin{lstlisting}[language=bash]
+$ python -c "from torchffn.models import *; \
+             print(count_parameters(make_paper_model()), \
+                   count_parameters(make_fib25_model()))"
+472353 638433
+\end{lstlisting}
+
+\section{TensorFlow \texorpdfstring{$\to$}{->} PyTorch checkpoint converter}
+\label{sec:converter}
+
+We add \texttt{torchffn/conversion.py}. It uses
+\texttt{tf.train.load\_checkpoint} to read the released TF1 checkpoint
+\emph{without} resurrecting the original training graph (which depends
+on \texttt{tf\_slim} and TF1 placeholders).
+
+\paragraph{Variable naming.} All weights live under the
+\texttt{seed\_update/} scope:
+\begin{lstlisting}[language=bash]
+seed_update/conv0_a/{weights,biases}
+seed_update/conv0_b/{weights,biases}
+seed_update/conv{i}_{a,b}/{weights,biases}   # i = 1 .. depth-1
+seed_update/conv_lom/{weights,biases}
+\end{lstlisting}
+
+\paragraph{Layout permutation.} TensorFlow stores a 3D conv weight in
+shape $(k_D, k_H, k_W, C_{\text{in}}, C_{\text{out}})$; PyTorch wants
+$(C_{\text{out}}, C_{\text{in}}, k_D, k_H, k_W)$. A single permutation
+suffices:
+\begin{lstlisting}
+w_torch = np.transpose(w_tf, (4, 3, 0, 1, 2)).copy()
+\end{lstlisting}
+Biases are 1-D and need no reshape.
+
+\paragraph{Auto-inferred architecture.} The depth, feature width, and
+input-channel count are inferred from the variable names and from the
+shape of \texttt{conv0\_a/weights} --- so the same converter works for
+any released FFN checkpoint, not just FIB-25.
+
+\section{Verification}
+\label{sec:verify}
+
+We verify the port at three levels, all driven by
+\texttt{examples/demo\_port.py}.
+
+\subsection{Level 1 --- training runs and the loss decreases}
+
+A depth-5, $F=24$ model is trained for 300 steps on synthetic
+logit-space spheres with the paper's smoothed labels
+($p_{\text{in}}=0.95$, $p_{\text{out}}=0.05$).
+On a single GPU the loss drops from $1.02$ to $0.25$ in $\sim 2.5$\,s:
+
+\begin{lstlisting}[language=bash]
+[1/3] TRAINING
+  model: depth=5, features=24  (141,529 params)
+  step    1  loss=1.0205
+  step  150  loss=0.3138
+  step  300  loss=0.2474
+\end{lstlisting}
+
+\subsection{Level 2 --- logit-space flood-fill inference}
+
+We then run the trained model in a GoogleFFN-style flood-fill loop:
+the canvas is a persistent logit-space POM, the seed voxel is set to
+$\mathrm{logit}(0.95)$, uninitialized voxels to $\mathrm{logit}(0.05)$,
+and the FoV moves on a $(4, 8, 8)$ grid whenever any face of the
+predicted POM exceeds the paper's move threshold of $0.9$.
+The loop terminates with $\sim\!1100$ voxels above the segment
+threshold of $0.6$ around a ground-truth sphere of $\sim\!900$ voxels,
+confirming that training and inference are wired correctly:
+
+\begin{lstlisting}[language=bash]
+[2/3] INFERENCE
+  visited 39 FoV positions
+  segmented 1174 voxels  (ground-truth sphere: 925)
+  IoU vs ground-truth sphere: 0.578
+\end{lstlisting}
+
+\subsection{Level 3 --- numerical equivalence with TensorFlow}
+\label{sec:level3}
+
+We load the released FIB-25 checkpoint
+(\texttt{models/fib25/model.ckpt-27465036}) into the PyTorch model and
+compare two ways.
+
+\paragraph{(a) Bit-exact state-dict load.} An independent reference
+forward pass that reads the TF weights directly and runs them through
+PyTorch \texttt{F.conv3d} ops gives identical output to the loaded
+model:
+\begin{lstlisting}[language=bash]
+vs reference (Torch convs over TF weights):
+  logit max-abs-err: 0.000e+00    mean: 0.000e+00
+  prob  max-abs-err: 0.000e+00    mean: 0.000e+00
+  PASS: state-dict load is bit-exact.
+\end{lstlisting}
+
+\paragraph{(b) Native TensorFlow cross-check.} We run the same forward
+in native TensorFlow (\texttt{tf.nn.conv3d}, NDHWC) on the same inputs
+and weights:
+\begin{lstlisting}[language=bash]
+vs native TensorFlow forward pass (FP32, 25 conv layers):
+  logit max-abs-err: 1.500e-02    mean: 3.369e-03
+  prob  max-abs-err: 3.329e-03    mean: 5.398e-04
+  PASS: PyTorch port reproduces TensorFlow output within float32 BLAS noise.
+\end{lstlisting}
+
+The residual disagreement is FP32 BLAS reduction-order noise, not a
+port bug: a \emph{single} $3{\times}3{\times}3$ conv layer on
+$33^3$ inputs already differs by $\sim\!2{\times}10^{-3}$ between
+TensorFlow and PyTorch in FP32, while in FP64 the same comparison
+yields $4{\times}10^{-15}$ --- machine epsilon. After 25 stacked
+layers and ReLUs the FP32 difference accumulates to $\sim\!1.5\%$ in
+logit space and $<\!1\%$ in probability space, which is well below
+the dynamic range that downstream flood-fill decisions are sensitive
+to (movement threshold $0.9$, segment threshold $0.6$).
+
+\section{Reproducing the report}
+
+\begin{lstlisting}[language=bash]
+cd TorchFFN
+source venv/bin/activate         # PyTorch + TensorFlow installed
+python examples/demo_port.py     # runs all three demos end-to-end
+\end{lstlisting}
+
+The FIB-25 checkpoint is expected at
+\texttt{../GoogleFFN/models/fib25/model.ckpt-27465036}; if missing,
+the script reports SKIP for Level 3 and runs Levels 1--2 normally.
+
+\section{Files added or modified}
+
+\begin{itemize}[leftmargin=*,itemsep=2pt,topsep=2pt]
+  \item \texttt{torchffn/models/convstack3d.py} --- faithful port of
+        the published model (\texttt{ConvStack3DFFN},
+        \texttt{make\_paper\_model}, \texttt{make\_fib25\_model}).
+  \item \texttt{torchffn/models/\_\_init\_\_.py} --- exports for the
+        new module.
+  \item \texttt{torchffn/conversion.py} --- TF1 checkpoint reader,
+        weight-layout permuter, and one-call
+        \texttt{load\_tf\_checkpoint()} helper.
+  \item \texttt{examples/demo\_port.py} --- end-to-end demonstration
+        (training, inference, TF$\to$Torch transfer).
+  \item \texttt{paper/porting\_report.tex} --- this report.
+\end{itemize}
+
+The pre-existing \texttt{FFN3D} class is intentionally left in place;
+removing it would break the existing tests and example, and it can
+serve as a baseline for ablations. New code should use
+\texttt{ConvStack3DFFN}.
+
+\end{document}
