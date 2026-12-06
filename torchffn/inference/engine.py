@@ -6,11 +6,9 @@ object masks from seed points using a moving 3D field of view.
 """
 
 import heapq
-import math
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple, Union
 
-import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -92,7 +90,7 @@ class FloodFillEngine:
         # Validate configuration
         self._validate_config()
 
-    def _validate_config(self):
+    def _validate_config(self) -> None:
         """Validate configuration parameters."""
         fov_d, fov_h, fov_w = self.config.fov_size
         crop_d, crop_h, crop_w = self.config.center_crop_size
@@ -199,11 +197,11 @@ class FloodFillEngine:
     def _should_move(
         self, probs: torch.Tensor, center_crop_size: Tuple[int, int, int]
     ) -> bool:
-        """Check if we should move based on probability threshold outside center crop."""
+        """Check the probability threshold outside the center crop."""
         crop_d, crop_h, crop_w = center_crop_size
         fov_d, fov_h, fov_w = probs.shape
 
-        # If center crop is the same size as FOV, check if any probability is above threshold
+        # If the center crop equals the FOV, check the entire probability map.
         if crop_d == fov_d and crop_h == fov_h and crop_w == fov_w:
             return probs.max().item() > self.config.move_threshold
 
@@ -237,7 +235,7 @@ class FloodFillEngine:
         center: Tuple[int, int, int],
         center_crop_size: Tuple[int, int, int],
         update_method: str = "max",
-    ):
+    ) -> None:
         """Update the global object probability map with new predictions."""
         fov_d, fov_h, fov_w = probs.shape
         crop_d, crop_h, crop_w = center_crop_size
@@ -254,7 +252,7 @@ class FloodFillEngine:
             crop_start_w : crop_start_w + crop_w,
         ]
 
-        # Calculate the region in the global object map that corresponds to this center crop
+        # Calculate the global object map region corresponding to this center crop.
         # The center crop should be centered around the current position
         global_start_d = center_d - crop_d // 2
         global_start_h = center_h - crop_h // 2
@@ -350,7 +348,7 @@ class FloodFillEngine:
             object_map = torch.zeros_like(raw_volume, device=self.device)
 
         # Initialize frontier with seed position
-        frontier = []
+        frontier: List[Tuple[float, int, Tuple[int, int, int]]] = []
         visited = set()
         step_count = 0
 
@@ -417,6 +415,10 @@ class FloodFillEngine:
             # Check if we should continue
             mean_prob = probs.mean().item()
             max_prob = probs.max().item()
+            stats["steps"] = step_count
+            stats["max_prob"] = max(stats["max_prob"], max_prob)
+            stats["mean_prob"] = mean_prob
+            stats["frontier_size"] = len(frontier)
 
             if mean_prob < self.config.stop_threshold:
                 break
@@ -445,10 +447,6 @@ class FloodFillEngine:
 
                         heapq.heappush(frontier, (priority, step_count, neighbor))
 
-            # Update statistics
-            stats["steps"] = step_count
-            stats["max_prob"] = max(stats["max_prob"], max_prob)
-            stats["mean_prob"] = mean_prob
             stats["frontier_size"] = len(frontier)
 
         # Calculate final object size and mean probability
