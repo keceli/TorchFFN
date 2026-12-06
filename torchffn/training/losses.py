@@ -35,13 +35,8 @@ class FFNLoss(nn.Module):
         super().__init__()
         self.bce_weight = bce_weight
         self.dice_weight = dice_weight
-        self.pos_weight = pos_weight
+        self.register_buffer("pos_weight", torch.tensor(pos_weight))
         self.reduction = reduction
-        
-        self.bce_loss = nn.BCEWithLogitsLoss(
-            pos_weight=torch.tensor(pos_weight),
-            reduction=reduction
-        )
         
         if dice_weight > 0:
             self.dice_loss = DiceLoss(reduction=reduction)
@@ -60,7 +55,9 @@ class FFNLoss(nn.Module):
             Combined loss value
         """
         # BCE loss
-        bce_loss = self.bce_loss(logits, targets)
+        bce_loss = F.binary_cross_entropy_with_logits(
+            logits, targets, pos_weight=self.pos_weight, reduction=self.reduction
+        )
         
         total_loss = self.bce_weight * bce_loss
         
