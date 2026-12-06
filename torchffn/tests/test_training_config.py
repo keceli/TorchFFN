@@ -1,7 +1,10 @@
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
+from torchffn.scripts.ffn_train import create_dataset, load_config
 from torchffn.training import TrainingConfig
 
 
@@ -31,3 +34,21 @@ def test_from_yaml_uses_defaults_when_sections_are_missing(tmp_path: Path) -> No
     assert config.model_config == {}
     assert config.learning_rate == 1e-4
     assert config.weight_decay == 1e-5
+
+
+@pytest.mark.parametrize("name", ["ffn_small.yaml", "ffn_cremi_baseline.yaml"])
+def test_shipped_config_constructs_real_labeled_dataset(
+    tmp_path: Path, name: str
+) -> None:
+    config = load_config(str(Path(__file__).parents[1] / "configs" / name))
+    root = tmp_path / "train"
+    root.mkdir()
+    shape = tuple(config["data"]["fov_size"])
+    np.save(root / "raw.npy", np.ones(shape, dtype=np.float32))
+    np.save(root / "labels.npy", np.ones(shape, dtype=np.int32))
+    args = SimpleNamespace(synthetic=False, data_dir=str(tmp_path), num_samples=None)
+
+    dataset = create_dataset(config, args)
+
+    assert dataset[0]["input"].shape == (3, *shape)
+    assert dataset[0]["target"].shape == (1, *config["data"]["center_crop_size"])
