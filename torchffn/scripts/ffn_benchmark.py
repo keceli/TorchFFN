@@ -166,15 +166,26 @@ def benchmark_flood_fill(
 
 
 def compute_metrics(
-    pred: torch.Tensor, target: torch.Tensor, metrics: list, threshold: float
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    metrics: list,
+    threshold: float,
+    *,
+    instance_labels: bool = False,
 ) -> dict:
-    """Compute specified metrics."""
+    """Compare probabilities or instance labels with their corresponding targets."""
     results = {}
+    pred_labels = pred if instance_labels else (pred > threshold).int()
+    target_labels = target if instance_labels else (target > 0).int()
+    pred_foreground = (pred_labels > 0).float()
+    target_foreground = (target_labels > 0).float()
 
     if "dice" in metrics:
         dice_scores = []
         for i in range(pred.shape[0]):
-            dice = compute_dice_score(pred[i : i + 1], target[i : i + 1], threshold)
+            dice = compute_dice_score(
+                pred_foreground[i : i + 1], target_foreground[i : i + 1]
+            )
             dice_scores.append(dice.item())
         results["dice_mean"] = float(np.mean(dice_scores))
         results["dice_std"] = float(np.std(dice_scores))
@@ -182,7 +193,9 @@ def compute_metrics(
     if "iou" in metrics:
         iou_scores = []
         for i in range(pred.shape[0]):
-            iou = compute_iou_score(pred[i : i + 1], target[i : i + 1], threshold)
+            iou = compute_iou_score(
+                pred_foreground[i : i + 1], target_foreground[i : i + 1]
+            )
             iou_scores.append(iou.item())
         results["iou_mean"] = float(np.mean(iou_scores))
         results["iou_std"] = float(np.std(iou_scores))
@@ -192,7 +205,7 @@ def compute_metrics(
         recall_scores = []
         for i in range(pred.shape[0]):
             precision, recall = compute_precision_recall(
-                pred[i : i + 1], target[i : i + 1], threshold
+                pred_foreground[i : i + 1], target_foreground[i : i + 1]
             )
             precision_scores.append(precision.item())
             recall_scores.append(recall.item())
@@ -208,13 +221,11 @@ def compute_metrics(
     for metric in ["vi", "rand"]:
         if metric in metrics:
             scores = []
-            for prediction, truth in zip(pred, target):
-                pred_labels = (prediction.squeeze(0) > threshold).int()
-                truth_labels = truth.squeeze(0).int()
+            for prediction, truth in zip(pred_labels, target_labels):
                 score = (
-                    compute_vi_score(pred_labels, truth_labels)[0]
+                    compute_vi_score(prediction.squeeze(0), truth.squeeze(0))[0]
                     if metric == "vi"
-                    else compute_rand_score(pred_labels, truth_labels)
+                    else compute_rand_score(prediction.squeeze(0), truth.squeeze(0))
                 )
                 scores.append(score)
             results[f"{metric}_mean"] = float(np.mean(scores))
@@ -309,7 +320,9 @@ def benchmark_real_data(
 
     # Compute metrics
     print("Computing metrics...")
-    metrics_results = compute_metrics(pred_batch, gt_batch, metrics, threshold)
+    metrics_results = compute_metrics(
+        pred_batch, gt_batch, metrics, threshold, instance_labels=True
+    )
 
     return metrics_results
 
