@@ -13,7 +13,7 @@ import torch
 
 from torchffn.data import load_volume, save_volume
 from torchffn.inference import FloodFillConfig, FloodFillEngine
-from torchffn.inference.tiler import create_tiler_for_ffn
+from torchffn.inference.tiler import VolumeTiler, create_tiler_for_ffn
 from torchffn.models import FFN3D
 
 
@@ -232,25 +232,30 @@ def run_inference_large_volume(
     tile_size: tuple | None,
     memory_limit: float,
 ) -> torch.Tensor:
-    """Run inference on a large volume using tiling."""
+    """Stitch tile-local IDs; later nonzero labels win overlaps, without merging."""
     print("Running inference on large volume with tiling...")
 
-    # Create tiler
-    tiler = create_tiler_for_ffn(
-        volume_shape=(raw_volume.shape[0], raw_volume.shape[1], raw_volume.shape[2]),
-        fov_size=config.fov_size,
-        memory_limit_gb=memory_limit,
-    )
-
-    # Override tile size if specified
-    if tile_size:
-        tiler.tile_size = tile_size
+    volume_shape = (raw_volume.shape[0], raw_volume.shape[1], raw_volume.shape[2])
+    if tile_size is not None:
+        if any(size <= 0 for size in tile_size):
+            raise ValueError("Tile dimensions must be positive")
+        halo = tuple(size // 2 for size in config.fov_size)
+        overlap = tuple(min(halo[i], tile_size[i] - 1) for i in range(3))
+        tiler = VolumeTiler(
+            volume_shape,
+            tile_size,
+            halo_size=(halo[0], halo[1], halo[2]),
+            overlap=(overlap[0], overlap[1], overlap[2]),
+        )
+    else:
+        tiler = create_tiler_for_ffn(volume_shape, config.fov_size, memory_limit)
 
     # Create flood-fill engine
     engine = FloodFillEngine(model, config, device)
 
     # Initialize output volume
     labeled_volume = torch.zeros_like(raw_volume, dtype=torch.int32)
+    label_offset = 0
 
     # Process each tile
     for tile_idx in tiler.get_tile_coords():
@@ -279,6 +284,11 @@ def run_inference_large_volume(
         if tile_seeds:
             # Run inference on tile
             tile_labels = engine.segment_volume(tile, tile_seeds)
+            tile_max = int(tile_labels.max().item())
+            if label_offset + tile_max > torch.iinfo(torch.int32).max:
+                raise OverflowError("Too many tile-local object labels for int32")
+            tile_labels[tile_labels > 0] += label_offset
+            label_offset += tile_max
 
             # Place tile back in output volume
             tiler.place_tile(
@@ -332,7 +342,7 @@ def main() -> None:
 
     # Determine if we need tiling
     volume_size_gb = raw_volume.numel() * 4 / (1024**3)  # Assuming float32
-    use_tiling = volume_size_gb > 2.0  # Use tiling for volumes > 2GB
+    use_tiling = args.tile_size is not None or volume_size_gb > 2.0
 
     if use_tiling:
         print("Volume is large, using tiling")

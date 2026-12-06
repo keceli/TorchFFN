@@ -163,20 +163,15 @@ class VolumeTiler:
             blend_method: Method for blending overlapping regions
                 ("max", "mean", "overwrite")
         """
+        bounds = self.get_tile_bounds(tile_idx)
+        (d_start, d_end), (h_start, h_end), (w_start, w_end) = bounds
         if with_halo:
-            (d_start, d_end), (h_start, h_end), (w_start, w_end) = self.get_halo_bounds(
-                tile_idx
+            halo_bounds = self.get_halo_bounds(tile_idx)
+            core_slices = tuple(
+                slice(start - halo_start, end - halo_start)
+                for (start, end), (halo_start, _) in zip(bounds, halo_bounds)
             )
-            # Remove halo from tile
-            tile = tile[
-                self.halo_size[0] : tile.shape[0] - self.halo_size[0],
-                self.halo_size[1] : tile.shape[1] - self.halo_size[1],
-                self.halo_size[2] : tile.shape[2] - self.halo_size[2],
-            ]
-        else:
-            (d_start, d_end), (h_start, h_end), (w_start, w_end) = self.get_tile_bounds(
-                tile_idx
-            )
+            tile = tile[core_slices]
 
         # Ensure bounds are within output volume
         d_start = max(0, d_start)
