@@ -6,7 +6,6 @@ This module contains tests for the FFN3D model and related components.
 
 import pytest
 import torch
-import torch.nn as nn
 
 from torchffn.models import FFN3D, CenterCrop3D, ResidualBlock3D
 
@@ -14,7 +13,7 @@ from torchffn.models import FFN3D, CenterCrop3D, ResidualBlock3D
 class TestCenterCrop3D:
     """Test CenterCrop3D layer."""
 
-    def test_center_crop_int_size(self):
+    def test_center_crop_int_size(self) -> None:
         """Test center crop with integer size."""
         crop_layer = CenterCrop3D(9)
 
@@ -24,7 +23,7 @@ class TestCenterCrop3D:
 
         assert output.shape == (1, 3, 9, 9, 9)
 
-    def test_center_crop_tuple_size(self):
+    def test_center_crop_tuple_size(self) -> None:
         """Test center crop with tuple size."""
         crop_layer = CenterCrop3D((9, 9, 5))
 
@@ -34,7 +33,7 @@ class TestCenterCrop3D:
 
         assert output.shape == (1, 3, 9, 9, 5)
 
-    def test_center_crop_centering(self):
+    def test_center_crop_centering(self) -> None:
         """Test that center crop is properly centered."""
         crop_layer = CenterCrop3D(3)
 
@@ -51,7 +50,7 @@ class TestCenterCrop3D:
 class TestResidualBlock3D:
     """Test ResidualBlock3D."""
 
-    def test_residual_block_same_channels(self):
+    def test_residual_block_same_channels(self) -> None:
         """Test residual block with same input/output channels."""
         block = ResidualBlock3D(32, 32)
 
@@ -60,7 +59,7 @@ class TestResidualBlock3D:
 
         assert output.shape == x.shape
 
-    def test_residual_block_different_channels(self):
+    def test_residual_block_different_channels(self) -> None:
         """Test residual block with different input/output channels."""
         block = ResidualBlock3D(32, 64)
 
@@ -69,7 +68,7 @@ class TestResidualBlock3D:
 
         assert output.shape == (1, 64, 16, 16, 8)
 
-    def test_residual_block_dilation(self):
+    def test_residual_block_dilation(self) -> None:
         """Test residual block with dilation."""
         block = ResidualBlock3D(32, 32, dilation=2)
 
@@ -82,7 +81,7 @@ class TestResidualBlock3D:
 class TestFFN3D:
     """Test FFN3D model."""
 
-    def test_ffn3d_forward(self):
+    def test_ffn3d_forward(self) -> None:
         """Test FFN3D forward pass."""
         model = FFN3D(
             input_channels=3,
@@ -101,7 +100,7 @@ class TestFFN3D:
 
         assert output.shape == (1, 1, 9, 9, 9)
 
-    def test_ffn3d_predict_probs(self):
+    def test_ffn3d_predict_probs(self) -> None:
         """Test FFN3D probability prediction."""
         model = FFN3D(
             input_channels=3,
@@ -121,7 +120,7 @@ class TestFFN3D:
         assert probs.shape == (1, 1, 9, 9, 9)
         assert torch.all(probs >= 0.0) and torch.all(probs <= 1.0)
 
-    def test_ffn3d_different_input_channels(self):
+    def test_ffn3d_different_input_channels(self) -> None:
         """Test FFN3D with different input channel counts."""
         for input_channels in [1, 2, 3, 4]:
             model = FFN3D(
@@ -140,7 +139,7 @@ class TestFFN3D:
 
             assert output.shape == (1, 1, 5, 5, 5)
 
-    def test_ffn3d_center_crop_alignment(self):
+    def test_ffn3d_center_crop_alignment(self) -> None:
         """Test that center crop is properly aligned."""
         model = FFN3D(
             input_channels=3,
@@ -165,7 +164,7 @@ class TestFFN3D:
         # Check that center crop is working (output should be finite)
         assert torch.isfinite(output).all()
 
-    def test_ffn3d_gradient_flow(self):
+    def test_ffn3d_gradient_flow(self) -> None:
         """Test that gradients flow properly through the model."""
         model = FFN3D(
             input_channels=3,
@@ -194,7 +193,7 @@ class TestFFN3D:
             assert param.grad is not None
             assert param.grad.abs().sum() > 0.0
 
-    def test_ffn3d_deterministic(self):
+    def test_ffn3d_deterministic(self) -> None:
         """Test that model is deterministic with same input."""
         model = FFN3D(
             input_channels=3,
@@ -217,9 +216,10 @@ class TestFFN3D:
 
         assert torch.allclose(output1, output2, atol=1e-6)
 
-    def test_ffn3d_from_config(self):
+    def test_ffn3d_from_config(self) -> None:
         """Test creating model from configuration."""
         import tempfile
+
         import yaml
 
         config = {
@@ -252,7 +252,7 @@ class TestFFN3D:
 
             os.unlink(config_path)
 
-    def test_ffn3d_get_config(self):
+    def test_ffn3d_get_config(self) -> None:
         """Test getting model configuration."""
         model = FFN3D(
             input_channels=3,
@@ -276,7 +276,7 @@ class TestFFN3D:
 class TestModelFactories:
     """Test model factory functions."""
 
-    def test_create_ffn3d_baseline(self):
+    def test_create_ffn3d_baseline(self) -> None:
         """Test creating baseline FFN3D model."""
         from torchffn.models import create_ffn3d_baseline
 
@@ -287,7 +287,7 @@ class TestModelFactories:
 
         assert output.shape == (1, 1, 17, 17, 17)
 
-    def test_create_ffn3d_small(self):
+    def test_create_ffn3d_small(self) -> None:
         """Test creating small FFN3D model."""
         from torchffn.models import create_ffn3d_small
 
