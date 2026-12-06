@@ -1,5 +1,5 @@
+from argparse import Namespace
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -46,7 +46,7 @@ def test_shipped_config_constructs_real_labeled_dataset(
     shape = tuple(config["data"]["fov_size"])
     np.save(root / "raw.npy", np.ones(shape, dtype=np.float32))
     np.save(root / "labels.npy", np.ones(shape, dtype=np.int32))
-    args = SimpleNamespace(synthetic=False, data_dir=str(tmp_path), num_samples=None)
+    args = Namespace(synthetic=False, data_dir=str(tmp_path), num_samples=None)
 
     dataset = create_dataset(config, args)
 
