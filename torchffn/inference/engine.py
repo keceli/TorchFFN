@@ -6,11 +6,9 @@ object masks from seed points using a moving 3D field of view.
 """
 
 import heapq
-import math
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple, Union
 
-import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -81,6 +79,11 @@ class FloodFillEngine:
         """
         self.model = model.to(device)
         self.device = device
+        self.input_channels = model.input_channels
+        if self.input_channels not in (2, 3):
+            raise ValueError(
+                f"Expected 2 or 3 input channels, got {self.input_channels}"
+            )
 
         if isinstance(config, str):
             self.config = FloodFillConfig.from_yaml(config)
@@ -92,7 +95,7 @@ class FloodFillEngine:
         # Validate configuration
         self._validate_config()
 
-    def _validate_config(self):
+    def _validate_config(self) -> None:
         """Validate configuration parameters."""
         fov_d, fov_h, fov_w = self.config.fov_size
         crop_d, crop_h, crop_w = self.config.center_crop_size
@@ -141,6 +144,7 @@ class FloodFillEngine:
         volume: torch.Tensor,
         center: Tuple[int, int, int],
         fov_size: Tuple[int, int, int],
+        padding_value: float = 0.0,
     ) -> torch.Tensor:
         """Extract field of view around center position."""
         fov_d, fov_h, fov_w = fov_size
@@ -165,7 +169,7 @@ class FloodFillEngine:
                 volume,
                 (pad_w, pad_w, pad_h, pad_h, pad_d, pad_d),
                 mode="constant",
-                value=0,
+                value=padding_value,
             )
             start_d += pad_d
             start_h += pad_h
@@ -199,11 +203,11 @@ class FloodFillEngine:
     def _should_move(
         self, probs: torch.Tensor, center_crop_size: Tuple[int, int, int]
     ) -> bool:
-        """Check if we should move based on probability threshold outside center crop."""
+        """Check movement threshold outside the center crop."""
         crop_d, crop_h, crop_w = center_crop_size
         fov_d, fov_h, fov_w = probs.shape
 
-        # If center crop is the same size as FOV, check if any probability is above threshold
+        # If the crop is the full FOV, check its maximum probability.
         if crop_d == fov_d and crop_h == fov_h and crop_w == fov_w:
             return probs.max().item() > self.config.move_threshold
 
@@ -237,7 +241,7 @@ class FloodFillEngine:
         center: Tuple[int, int, int],
         center_crop_size: Tuple[int, int, int],
         update_method: str = "max",
-    ):
+    ) -> None:
         """Update the global object probability map with new predictions."""
         fov_d, fov_h, fov_w = probs.shape
         crop_d, crop_h, crop_w = center_crop_size
@@ -249,12 +253,12 @@ class FloodFillEngine:
         crop_start_w = (fov_w - crop_w) // 2
 
         crop_probs = probs[
-            crop_start_d : crop_start_d + crop_d,
-            crop_start_h : crop_start_h + crop_h,
-            crop_start_w : crop_start_w + crop_w,
+            slice(crop_start_d, crop_start_d + crop_d),
+            slice(crop_start_h, crop_start_h + crop_h),
+            slice(crop_start_w, crop_start_w + crop_w),
         ]
 
-        # Calculate the region in the global object map that corresponds to this center crop
+        # Calculate the global object-map region corresponding to this crop.
         # The center crop should be centered around the current position
         global_start_d = center_d - crop_d // 2
         global_start_h = center_h - crop_h // 2
@@ -310,6 +314,12 @@ class FloodFillEngine:
                 ],
                 overlap_crop,
             )
+        elif update_method == "replace":
+            object_map[
+                overlap_start_d:overlap_end_d,
+                overlap_start_h:overlap_end_h,
+                overlap_start_w:overlap_end_w,
+            ] = overlap_crop
         elif update_method == "ema":
             alpha = 0.1  # EMA coefficient
             object_map[
@@ -338,19 +348,23 @@ class FloodFillEngine:
         Args:
             raw_volume: Raw 3D volume tensor [D, H, W]
             seed_position: (d, h, w) coordinates of seed
-            initial_mask: Optional initial object mask [D, H, W]
+            initial_mask: Optional initial object probabilities [D, H, W]
 
         Returns:
             Tuple of (object_mask, metadata_dict)
         """
+        raw_volume = raw_volume.to(device=self.device, dtype=torch.float32)
         # Initialize object map
         if initial_mask is not None:
             object_map = initial_mask.clone().to(self.device)
+        elif self.input_channels == 2:
+            object_map = torch.full_like(raw_volume, 0.05, device=self.device)
+            object_map[seed_position] = 0.95
         else:
             object_map = torch.zeros_like(raw_volume, device=self.device)
 
         # Initialize frontier with seed position
-        frontier = []
+        frontier: list[tuple[float, int, tuple[int, int, int]]] = []
         visited = set()
         step_count = 0
 
@@ -384,10 +398,15 @@ class FloodFillEngine:
 
             # Extract FOV around current position
             raw_fov = self._extract_fov(raw_volume, current_pos, self.config.fov_size)
-            mask_fov = self._extract_fov(object_map, current_pos, self.config.fov_size)
+            mask_fov = self._extract_fov(
+                object_map,
+                current_pos,
+                self.config.fov_size,
+                padding_value=0.05 if self.input_channels == 2 else 0.0,
+            )
 
             # Create seed mask if at seed position
-            if current_pos == seed_position:
+            if self.input_channels == 3 and current_pos == seed_position:
                 seed_fov = self._create_seed_mask(
                     self.config.fov_size,
                     (
@@ -396,27 +415,49 @@ class FloodFillEngine:
                         self.config.fov_size[2] // 2,
                     ),
                 )
-            else:
+            elif self.input_channels == 3:
                 seed_fov = torch.zeros_like(mask_fov)
 
             # Prepare input tensor
-            input_tensor = torch.stack([raw_fov, mask_fov, seed_fov], dim=0).unsqueeze(
-                0
-            )  # [1, 3, D, H, W]
+            channels = [raw_fov, mask_fov]
+            if self.input_channels == 3:
+                channels.append(seed_fov)
+            input_tensor = torch.stack(channels, dim=0).unsqueeze(0)
 
             # Run model
             with torch.no_grad():
                 logits = self.model(input_tensor)
+                if (
+                    self.input_channels == 2
+                    and getattr(self.model, "recurrent_passes", 1) > 1
+                ):
+                    starts = tuple(
+                        (outer - inner) // 2
+                        for outer, inner in zip(mask_fov.shape, logits.shape[-3:])
+                    )
+                    slices = tuple(
+                        slice(start, start + size)
+                        for start, size in zip(starts, logits.shape[-3:])
+                    )
+                    logits = logits + torch.logit(mask_fov[slices], eps=1e-6)
                 probs = torch.sigmoid(logits).squeeze(0).squeeze(0)  # [D, H, W]
 
             # Update object map
             self._update_object_map(
-                object_map, probs, current_pos, self.config.center_crop_size
+                object_map,
+                probs,
+                current_pos,
+                self.config.center_crop_size,
+                update_method="replace" if self.input_channels == 2 else "max",
             )
 
             # Check if we should continue
             mean_prob = probs.mean().item()
             max_prob = probs.max().item()
+            stats["steps"] = step_count
+            stats["max_prob"] = max(stats["max_prob"], max_prob)
+            stats["mean_prob"] = mean_prob
+            stats["frontier_size"] = len(frontier)
 
             if mean_prob < self.config.stop_threshold:
                 break
@@ -446,9 +487,6 @@ class FloodFillEngine:
                         heapq.heappush(frontier, (priority, step_count, neighbor))
 
             # Update statistics
-            stats["steps"] = step_count
-            stats["max_prob"] = max(stats["max_prob"], max_prob)
-            stats["mean_prob"] = mean_prob
             stats["frontier_size"] = len(frontier)
 
         # Calculate final object size and mean probability

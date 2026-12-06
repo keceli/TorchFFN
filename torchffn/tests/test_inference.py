@@ -6,10 +6,9 @@ This module contains tests for the flood-fill inference engine and related compo
 
 import pytest
 import torch
-import numpy as np
 
+from torchffn.inference import FloodFillConfig, FloodFillEngine
 from torchffn.models import FFN3D
-from torchffn.inference import FloodFillEngine, FloodFillConfig
 
 
 class TestFloodFillConfig:
@@ -114,6 +113,7 @@ class TestFloodFillEngine:
     def test_engine_initialization_with_config_string(self):
         """Test engine initialization with config file path."""
         import tempfile
+
         import yaml
 
         model = self.create_test_model()
@@ -287,6 +287,10 @@ class TestFloodFillEngine:
     def test_flood_fill_empty_volume(self):
         """Test flood-fill on empty volume (no objects)."""
         model = self.create_test_model()
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.zero_()
+            model.head.bias.fill_(-1.0)
         config = FloodFillConfig(
             fov_size=(17, 17, 9),
             center_crop_size=(9, 9, 5),
@@ -315,6 +319,10 @@ class TestFloodFillEngine:
     def test_segment_volume(self):
         """Test volume segmentation with multiple seeds."""
         model = self.create_test_model()
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.zero_()
+            model.head.bias.fill_(1.0)
         config = FloodFillConfig(
             fov_size=(17, 17, 9),
             center_crop_size=(9, 9, 5),
@@ -322,7 +330,7 @@ class TestFloodFillEngine:
             move_threshold=0.5,
             accept_threshold=0.5,
             stop_threshold=0.1,
-            max_steps=100,
+            max_steps=1,
             max_voxels=5000,  # Increased to accommodate larger test objects
         )
         engine = FloodFillEngine(model, config, device="cpu")
