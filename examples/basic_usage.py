@@ -6,21 +6,17 @@ This script demonstrates how to use TorchFFN for 3D volumetric segmentation
 with synthetic data.
 """
 
-import torch
-import numpy as np
-import matplotlib.pyplot as plt
 from pathlib import Path
 
-# Add the parent directory to the path so we can import torchffn
-import sys
+import matplotlib.pyplot as plt
+import numpy as np
+import torch
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from torchffn import FFN3D, FloodFillEngine, FloodFillConfig
+from torchffn import FFN3D, FloodFillConfig, FloodFillEngine
 from torchffn.data import SyntheticDataset
 
 
-def create_synthetic_volume():
+def create_synthetic_volume() -> tuple[torch.Tensor, torch.Tensor]:
     """Create a synthetic 3D volume with known objects."""
     print("🔬 Creating synthetic 3D volume...")
 
@@ -32,9 +28,7 @@ def create_synthetic_volume():
         noise_level=0.1,
     )
 
-    sample = dataset[0]
-    volume = sample['input'][0]  # Raw volume is the first channel
-    labels = sample['target'][0]  # Target is the object mask
+    volume, labels = dataset.volume(0)
     print(f"   Volume shape: {volume.shape}")
     print(f"   Labels shape: {labels.shape}")
     print(f"   Unique objects: {len(torch.unique(labels)) - 1}")  # -1 for background
@@ -42,7 +36,7 @@ def create_synthetic_volume():
     return volume, labels
 
 
-def setup_model_and_engine():
+def setup_model_and_engine() -> tuple[FFN3D, FloodFillEngine]:
     """Set up the FFN model and inference engine."""
     print("🧠 Setting up FFN model and inference engine...")
 
@@ -52,7 +46,7 @@ def setup_model_and_engine():
         stem_channels=16,
         num_blocks=4,
         block_channels=[16, 32],
-        center_crop_size=9,
+        center_crop_size=(9, 9, 5),
         use_dilation=False,
         dropout=0.0,
     )
@@ -77,7 +71,9 @@ def setup_model_and_engine():
     return model, engine
 
 
-def run_single_seed_segmentation(engine, volume, seed_position):
+def run_single_seed_segmentation(
+    engine: FloodFillEngine, volume: torch.Tensor, seed_position: tuple[int, int, int]
+) -> tuple[torch.Tensor, dict[str, int | float]]:
     """Run flood-fill segmentation from a single seed."""
     print(f"🎯 Running segmentation from seed {seed_position}...")
 
@@ -92,7 +88,11 @@ def run_single_seed_segmentation(engine, volume, seed_position):
     return object_mask, stats
 
 
-def run_multi_seed_segmentation(engine, volume, seed_positions):
+def run_multi_seed_segmentation(
+    engine: FloodFillEngine,
+    volume: torch.Tensor,
+    seed_positions: list[tuple[int, int, int]],
+) -> torch.Tensor:
     """Run segmentation from multiple seeds."""
     print(f"🎯 Running multi-seed segmentation with {len(seed_positions)} seeds...")
 
@@ -111,7 +111,13 @@ def run_multi_seed_segmentation(engine, volume, seed_positions):
     return labeled_volume
 
 
-def visualize_results(volume, labels, object_mask, labeled_volume, seed_position):
+def visualize_results(
+    volume: torch.Tensor,
+    labels: torch.Tensor,
+    object_mask: torch.Tensor,
+    labeled_volume: torch.Tensor,
+    seed_position: tuple[int, int, int],
+) -> None:
     """Visualize the segmentation results."""
     print("📊 Creating visualization...")
 
@@ -193,7 +199,7 @@ def visualize_results(volume, labels, object_mask, labeled_volume, seed_position
     plt.tight_layout()
 
     # Save figure
-    output_path = Path(__file__).parent / "segmentation_results.png"
+    output_path = Path.cwd() / "segmentation_results.png"
     plt.savefig(output_path, dpi=150, bbox_inches="tight")
     print(f"   Visualization saved to: {output_path}")
 
@@ -201,7 +207,7 @@ def visualize_results(volume, labels, object_mask, labeled_volume, seed_position
     plt.show()
 
 
-def main():
+def main() -> int:
     """Main example function."""
     print("🚀 TorchFFN Basic Usage Example")
     print("=" * 50)
@@ -218,10 +224,11 @@ def main():
         model, engine = setup_model_and_engine()
 
         # Define seed positions
+        depth, height, width = volume.shape
         seed_positions = [
-            (32, 32, 16),  # Center
-            (16, 16, 8),  # Corner
-            (48, 48, 24),  # Another corner
+            (depth // 2, height // 2, width // 2),
+            (depth // 4, height // 4, width // 4),
+            (3 * depth // 4, 3 * height // 4, 3 * width // 4),
         ]
 
         # Run single seed segmentation

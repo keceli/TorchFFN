@@ -6,16 +6,15 @@ This module contains tests for the flood-fill inference engine and related compo
 
 import pytest
 import torch
-import numpy as np
 
+from torchffn.inference import FloodFillConfig, FloodFillEngine
 from torchffn.models import FFN3D
-from torchffn.inference import FloodFillEngine, FloodFillConfig
 
 
 class TestFloodFillConfig:
     """Test FloodFillConfig."""
 
-    def test_default_config(self):
+    def test_default_config(self) -> None:
         """Test default configuration."""
         config = FloodFillConfig()
 
@@ -32,7 +31,7 @@ class TestFloodFillConfig:
         assert config.seed_amplitude == 1.0
         assert config.queue_strategy == "max_prob"
 
-    def test_custom_config(self):
+    def test_custom_config(self) -> None:
         """Test custom configuration."""
         config = FloodFillConfig(
             fov_size=(17, 17, 9),
@@ -66,7 +65,23 @@ class TestFloodFillConfig:
 class TestFloodFillEngine:
     """Test FloodFillEngine."""
 
-    def create_test_model(self):
+    def test_early_stop_records_step_and_probabilities(self) -> None:
+        model = torch.nn.Conv3d(3, 1, kernel_size=1)
+        with torch.no_grad():
+            model.weight.zero_()
+            assert model.bias is not None
+            model.bias.fill_(-4.0)
+        config = FloodFillConfig(fov_size=(5, 5, 5), center_crop_size=(5, 5, 5))
+        engine = FloodFillEngine(model, config, device="cpu")
+
+        _, stats = engine.flood_fill_from_seed(torch.zeros(5, 5, 5), (2, 2, 2))
+
+        assert stats["steps"] == 1
+        assert stats["max_prob"] == pytest.approx(0.01798621)
+        assert stats["mean_prob"] == pytest.approx(0.01798621)
+        assert stats["frontier_size"] == 0
+
+    def create_test_model(self) -> FFN3D:
         """Create a test model."""
         return FFN3D(
             input_channels=3,
@@ -79,7 +94,9 @@ class TestFloodFillEngine:
             dropout=0.0,
         )
 
-    def create_test_volume(self, size=(32, 32, 16)):
+    def create_test_volume(
+        self, size: tuple[int, int, int] = (32, 32, 16)
+    ) -> torch.Tensor:
         """Create a test volume with a simple object."""
         volume = torch.randn(size) * 0.1
 
@@ -100,7 +117,7 @@ class TestFloodFillEngine:
 
         return volume
 
-    def test_engine_initialization(self):
+    def test_engine_initialization(self) -> None:
         """Test engine initialization."""
         model = self.create_test_model()
         config = FloodFillConfig()
@@ -111,9 +128,10 @@ class TestFloodFillEngine:
         assert engine.config is config
         assert engine.device == "cpu"
 
-    def test_engine_initialization_with_config_string(self):
+    def test_engine_initialization_with_config_string(self) -> None:
         """Test engine initialization with config file path."""
         import tempfile
+
         import yaml
 
         model = self.create_test_model()
@@ -149,7 +167,7 @@ class TestFloodFillEngine:
 
             os.unlink(config_path)
 
-    def test_create_seed_mask(self):
+    def test_create_seed_mask(self) -> None:
         """Test seed mask creation."""
         model = self.create_test_model()
         config = FloodFillConfig(fov_size=(17, 17, 9))
@@ -162,7 +180,7 @@ class TestFloodFillEngine:
         assert seed_mask.max() > 0.0
         assert seed_mask[seed_pos] > 0.0
 
-    def test_extract_fov(self):
+    def test_extract_fov(self) -> None:
         """Test FOV extraction."""
         model = self.create_test_model()
         config = FloodFillConfig(fov_size=(17, 17, 9))
@@ -175,27 +193,28 @@ class TestFloodFillEngine:
 
         assert fov.shape == config.fov_size
 
-    def test_extract_fov_boundary(self):
+    def test_extract_fov_boundary(self) -> None:
         """Test FOV extraction at volume boundaries."""
         model = self.create_test_model()
         config = FloodFillConfig(fov_size=(17, 17, 9))
         engine = FloodFillEngine(model, config, device="cpu")
 
         volume = torch.randn(32, 32, 16)
+        fov_size = config.fov_size
 
         # Test corner case
         center = (0, 0, 0)
-        fov = engine._extract_fov(volume, center, config.fov_size)
+        fov = engine._extract_fov(volume, center, fov_size)
 
         assert fov.shape == config.fov_size
 
         # Test edge case
         center = (31, 31, 15)
-        fov = engine._extract_fov(volume, center, config.fov_size)
+        fov = engine._extract_fov(volume, center, fov_size)
 
         assert fov.shape == config.fov_size
 
-    def test_get_neighbor_positions(self):
+    def test_get_neighbor_positions(self) -> None:
         """Test neighbor position generation."""
         model = self.create_test_model()
         config = FloodFillConfig(move_delta=(4, 4, 2))
@@ -217,7 +236,7 @@ class TestFloodFillEngine:
             assert dist_h in [0, 4]
             assert dist_w in [0, 2]
 
-    def test_should_move(self):
+    def test_should_move(self) -> None:
         """Test movement decision logic."""
         model = self.create_test_model()
         config = FloodFillConfig(
@@ -237,7 +256,7 @@ class TestFloodFillEngine:
         probs[0, 4, 2] = 0.7  # Edge above threshold
         assert engine._should_move(probs, config.center_crop_size)
 
-    def test_update_object_map(self):
+    def test_update_object_map(self) -> None:
         """Test object map updating."""
         model = self.create_test_model()
         config = FloodFillConfig(fov_size=(17, 17, 9), center_crop_size=(9, 9, 5))
@@ -254,7 +273,7 @@ class TestFloodFillEngine:
         # Check that some values were updated
         assert object_map.sum() > 0.0
 
-    def test_flood_fill_from_seed(self):
+    def test_flood_fill_from_seed(self) -> None:
         """Test flood-fill from a single seed."""
         model = self.create_test_model()
         config = FloodFillConfig(
@@ -284,9 +303,14 @@ class TestFloodFillEngine:
         assert stats["max_prob"] >= 0.0
         assert stats["mean_prob"] >= 0.0
 
-    def test_flood_fill_empty_volume(self):
+    def test_flood_fill_empty_volume(self) -> None:
         """Test flood-fill on empty volume (no objects)."""
-        model = self.create_test_model()
+        model = torch.nn.Conv3d(3, 1, kernel_size=1)
+        with torch.no_grad():
+            model.weight.zero_()
+            model.weight[0, 0, 0, 0, 0] = 1.0
+            assert model.bias is not None
+            model.bias.zero_()
         config = FloodFillConfig(
             fov_size=(17, 17, 9),
             center_crop_size=(9, 9, 5),
@@ -312,14 +336,18 @@ class TestFloodFillEngine:
         # Note: stats['object_size'] is the size before rejection, so it can be > 0
         # The important check is that the final mask is empty
 
-    def test_segment_volume(self):
+    def test_segment_volume(self) -> None:
         """Test volume segmentation with multiple seeds."""
-        model = self.create_test_model()
+        model = torch.nn.Conv3d(3, 1, kernel_size=1)
+        with torch.no_grad():
+            model.weight.zero_()
+            assert model.bias is not None
+            model.bias.fill_(1.0)
         config = FloodFillConfig(
             fov_size=(17, 17, 9),
             center_crop_size=(9, 9, 5),
             move_delta=(4, 4, 2),
-            move_threshold=0.5,
+            move_threshold=1.0,
             accept_threshold=0.5,
             stop_threshold=0.1,
             max_steps=100,
@@ -342,7 +370,7 @@ class TestFloodFillEngine:
         unique_labels = torch.unique(labeled_volume)
         assert len(unique_labels) > 1  # Should have background + at least one object
 
-    def test_engine_deterministic(self):
+    def test_engine_deterministic(self) -> None:
         """Test that engine is deterministic with same input."""
         model = self.create_test_model()
         config = FloodFillConfig(

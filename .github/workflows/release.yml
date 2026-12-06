@@ -18,16 +18,19 @@ jobs:
   release:
     name: Release
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 30
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       with:
         fetch-depth: 0
+        ref: ${{ inputs.version || github.ref }}
 
     - name: Set up Python ${{ env.PYTHON_VERSION }}
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
         python-version: ${{ env.PYTHON_VERSION }}
 
@@ -42,6 +45,15 @@ jobs:
     - name: Check package
       run: twine check dist/*
 
+    - name: Check release tag matches package version
+      env:
+        RELEASE_TAG: ${{ inputs.version || github.ref_name }}
+      run: |
+        python -m pip install --no-deps .
+        package_version=$(python -c 'from importlib.metadata import version; print(version("torchffn"))')
+        test "$RELEASE_TAG" = "v$package_version"
+        test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+
     - name: Upload to PyPI
       env:
         TWINE_USERNAME: __token__
@@ -49,24 +61,8 @@ jobs:
       run: twine upload dist/*
       if: env.TWINE_PASSWORD != ''
 
-    - name: Create GitHub Release
-      id: create_release
-      uses: actions/create-release@v1
+    - name: Create GitHub Release with package assets
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: ${{ github.ref_name }}
-        release_name: Release ${{ github.ref_name }}
-        draft: false
-        prerelease: false
-
-    - name: Upload Release Assets
-      uses: actions/upload-release-asset@v1
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.create_release.outputs.upload_url }}
-        asset_path: ./dist/
-        asset_name: torchffn-${{ github.ref_name }}-dist
-        asset_content_type: application/zip
-      if: steps.create_release.outputs.upload_url != ''
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        RELEASE_TAG: ${{ inputs.version || github.ref_name }}
+      run: gh release create "$RELEASE_TAG" dist/* --verify-tag --title "Release $RELEASE_TAG" --generate-notes

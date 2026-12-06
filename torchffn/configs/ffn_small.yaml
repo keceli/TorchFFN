@@ -58,15 +58,15 @@ data:
   normalize_method: "per_volume"
   augmentation:
     random_flip:
-      enabled: true
+      enabled: false
       probability: 0.5
       axes: [0, 1, 2]
     random_rotation:
-      enabled: true
+      enabled: false
       probability: 0.5
       axes: [[1, 2], [0, 2], [0, 1]]
     intensity_jitter:
-      enabled: true
+      enabled: false
       probability: 0.5
       brightness_range: [0.8, 1.2]
       contrast_range: [0.8, 1.2]
