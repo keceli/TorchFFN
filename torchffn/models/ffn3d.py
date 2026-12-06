@@ -5,8 +5,7 @@ This module implements the core FFN3D model with residual blocks, center crop su
 and support for mixed precision training.
 """
 
-import math
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -97,30 +96,28 @@ class ResidualBlock3D(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         residual = self.shortcut(x)
 
-        out = F.relu(self.conv1(x))
+        out = self.conv1(F.relu(x))
+        out = F.relu(out)
         out = self.dropout(out)
         out = self.conv2(out)
 
-        out += residual
-        out = F.relu(out)
-
-        return out
+        return out + residual
 
 
 class FFN3D(nn.Module):
     """
     3D CNN model for Flood-Filling Networks.
 
-    This model takes a 3D volume with optional mask and seed channels and predicts
-    object probabilities for the center region of the field of view.
+    The default input contains the image and predicted object mask channels.
+    The network predicts logits for the center region of the field of view.
     """
 
     def __init__(
         self,
-        input_channels: int = 3,  # raw + mask + seed
+        input_channels: int = 2,
         stem_channels: int = 32,
-        num_blocks: int = 8,
-        block_channels: List[int] = None,
+        num_blocks: int = 11,
+        block_channels: List[int] | None = None,
         kernel_size: int = 3,
         center_crop_size: Union[int, Tuple[int, int, int]] = 17,
         use_dilation: bool = False,
@@ -140,13 +137,14 @@ class FFN3D(nn.Module):
         super().__init__()
 
         if block_channels is None:
-            # Default channel progression: 32 -> 64 -> 96
-            block_channels = [stem_channels, stem_channels * 2, stem_channels * 3]
+            block_channels = [stem_channels]
 
         self.input_channels = input_channels
-        self.center_crop_size = (
-            center_crop_size if isinstance(center_crop_size, int) else center_crop_size
-        )
+        self.center_crop_size = center_crop_size
+        self.block_channels = list(block_channels)
+        self.kernel_size = kernel_size
+        self.use_dilation = use_dilation
+        self.dropout = dropout
 
         # Stem layer
         self.stem = nn.Sequential(
@@ -158,6 +156,13 @@ class FFN3D(nn.Module):
                 bias=True,
             ),
             nn.ReLU(inplace=True),
+            nn.Conv3d(
+                stem_channels,
+                stem_channels,
+                kernel_size,
+                padding=kernel_size // 2,
+                bias=True,
+            ),
         )
 
         # Residual blocks
@@ -167,7 +172,7 @@ class FFN3D(nn.Module):
         for i in range(num_blocks):
             # Determine output channels for this block
             stage_idx = min(
-                i // (num_blocks // len(block_channels)), len(block_channels) - 1
+                i * len(block_channels) // num_blocks, len(block_channels) - 1
             )
             out_channels = block_channels[stage_idx]
 
@@ -194,7 +199,7 @@ class FFN3D(nn.Module):
         # Initialize weights
         self._initialize_weights()
 
-    def _initialize_weights(self):
+    def _initialize_weights(self) -> None:
         """Initialize model weights."""
         for m in self.modules():
             if isinstance(m, nn.Conv3d):
@@ -220,7 +225,7 @@ class FFN3D(nn.Module):
             x = block(x)
 
         # Output head
-        x = self.head(x)
+        x = self.head(F.relu(x))
 
         # Center crop for supervision
         x = self.center_crop(x)
@@ -241,19 +246,24 @@ class FFN3D(nn.Module):
         model_config = config.get("model", {})
         return cls(**model_config)
 
-    def get_config(self) -> Dict:
+    def get_config(
+        self,
+    ) -> Dict[str, Union[int, float, bool, List[int], Tuple[int, int, int]]]:
         """Get model configuration as dictionary."""
         return {
             "input_channels": self.input_channels,
             "stem_channels": self.stem[0].out_channels,
             "num_blocks": len(self.blocks),
-            "kernel_size": 3,  # Default, could be made configurable
+            "block_channels": self.block_channels,
+            "kernel_size": self.kernel_size,
             "center_crop_size": self.center_crop_size,
+            "use_dilation": self.use_dilation,
+            "dropout": self.dropout,
         }
 
 
 def create_ffn3d_baseline(
-    input_channels: int = 3,
+    input_channels: int = 2,
     center_crop_size: Union[int, Tuple[int, int, int]] = 17,
 ) -> FFN3D:
     """
@@ -269,8 +279,8 @@ def create_ffn3d_baseline(
     return FFN3D(
         input_channels=input_channels,
         stem_channels=32,
-        num_blocks=12,
-        block_channels=[32, 64, 96],
+        num_blocks=11,
+        block_channels=[32],
         kernel_size=3,
         center_crop_size=center_crop_size,
         use_dilation=False,
@@ -279,7 +289,7 @@ def create_ffn3d_baseline(
 
 
 def create_ffn3d_small(
-    input_channels: int = 3,
+    input_channels: int = 2,
     center_crop_size: Union[int, Tuple[int, int, int]] = 9,
 ) -> FFN3D:
     """

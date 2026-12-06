@@ -1,0 +1,53 @@
+model:
+  input_channels: 2
+  stem_channels: 32
+  num_blocks: 11
+  block_channels: [32]
+  center_crop_size: 33
+
+training:
+  num_epochs: 8317
+  steps: 8317
+  optimizer: adam
+  learning_rate: 0.0012
+  weight_decay: 0.0
+  scheduler: none
+  fov_size: 33
+  # Bounded centered recurrence over the same exact cohort, with full soft-GT POMs.
+  # This smoke path does not implement paper seeding or FOV movement.
+  recurrent_passes: 2
+  use_amp: true
+  # The default 65536 scale overflows the first FFN3D backward pass on XPU.
+  amp_init_scale: 1024.0
+  gradient_clip_value: 0.7
+  device: xpu
+  distributed: true
+  save_dir: runs/ffn_paper
+  save_step_interval: 1000
+  seed: 42
+
+batch:
+  gradient_accumulation: true
+  global_batch_size: 8192
+  microbatch_size: 8
+
+data:
+  type: fib25
+  raw_path: /lus/flare/projects/datascience/keceli/FFN/FFN26/data/fib25/grayscale_maps.h5
+  label_path: /lus/flare/projects/datascience/keceli/FFN/FFN26/data/fib25/groundtruth.h5
+  raw_key: raw
+  label_key: stack
+  raw_axes: [0, 1, 2]
+  label_axes: [0, 1, 2]
+  train_region: [[0, 520], [0, 520], [0, 520]]
+  # FFN26's validation1 label volume is the 520^3 training source. The paper's
+  # separate 250^3 validation subvolume is not present locally.
+  validation_region: null
+  fraction_cache: /lus/flare/projects/datascience/keceli/FFN/runs/cache/fib25_fractions.npz
+  preload: true
+  raw_offset: 128.0
+  raw_scale: 33.0
+  patch_size: [49, 49, 49]
+  volume_size: [49, 49, 49]
+  fov_size: [33, 33, 33]
+  center_crop_size: [33, 33, 33]
