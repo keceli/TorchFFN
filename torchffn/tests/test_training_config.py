@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from torchffn.scripts.ffn_train import create_dataset, load_config
+from torchffn.scripts.ffn_train import create_dataloader, create_dataset, load_config
 from torchffn.training import TrainingConfig
 
 
@@ -52,3 +52,13 @@ def test_shipped_config_constructs_real_labeled_dataset(
 
     assert dataset[0]["input"].shape == (3, *shape)
     assert dataset[0]["target"].shape == (1, *config["data"]["center_crop_size"])
+
+
+def test_single_batch_worker_default_and_override() -> None:
+    dataset = create_dataset(
+        {"data": {"num_samples": 1}}, Namespace(synthetic=True, num_samples=1)
+    )
+    args = Namespace(batch_size=1)
+    assert create_dataloader(dataset, {}, args).num_workers == 0
+    config = {"data": {"num_workers": 1}}
+    assert create_dataloader(dataset, config, args).num_workers == 1

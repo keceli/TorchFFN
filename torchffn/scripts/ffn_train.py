@@ -207,7 +207,10 @@ def create_dataloader(
         dataset,
         batch_size=batch_size,
         shuffle=True,
-        num_workers=2,
+        # Avoid worker startup and IPC for a single batch.
+        num_workers=config.get("data", {}).get(
+            "num_workers", 0 if len(dataset) <= batch_size else 2
+        ),
         pin_memory=True if torch.cuda.is_available() else False,
     )
 

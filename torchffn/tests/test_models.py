@@ -301,3 +301,8 @@ class TestModelFactories:
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+def test_fewer_blocks_than_channel_stages() -> None:
+    model = FFN3D(num_blocks=1, block_channels=[4, 8], stem_channels=4)
+    assert model.blocks[0].conv1.out_channels == 4

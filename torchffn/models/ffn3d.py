@@ -166,7 +166,7 @@ class FFN3D(nn.Module):
         for i in range(num_blocks):
             # Determine output channels for this block
             stage_idx = min(
-                i // (num_blocks // len(block_channels)), len(block_channels) - 1
+                i // max(1, num_blocks // len(block_channels)), len(block_channels) - 1
             )
             out_channels = block_channels[stage_idx]
 
