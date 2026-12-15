@@ -75,7 +75,7 @@ pip install -e ".[all]"
 
 **Optional Dependencies:**
 - `h5py` - HDF5 file support
-- `zarr` - Zarr array format support
+- `zarr` - Optional dependency for other workflows (generic volume I/O supports NPY and HDF5)
 - `pillow` - Image processing
 - `pytest` - Testing framework
 
@@ -190,17 +190,24 @@ inference:
 ### Synthetic Data Generation
 
 ```python
-from torchffn.data import SyntheticVolumeDataset
+from torchffn.data import SyntheticDataset
 
 # Create synthetic dataset
-dataset = SyntheticVolumeDataset(
+dataset = SyntheticDataset(
     volume_size=(256, 256, 128),
     num_objects_range=(5, 20),
     object_size_range=(5.0, 15.0)
 )
 
-volume, labels = dataset[0]
+volume, labels = dataset.volume(0)  # Full aligned raw volume and integer object IDs
+sample = dataset[0]  # Three-channel FOV and binary center-crop target
 ```
+
+`EMVolumeDataset` requires an aligned integer label volume; background is 0 and
+each object has a distinct positive ID. For CLI training, place `raw.npy` and
+`labels.npy` (or HDF5 files with dataset key `volume`) in `<data-dir>/train/`.
+Generic `load_volume` and `save_volume` support `.npy`, `.h5`, and `.hdf5`;
+other formats raise an error.
 
 ### Custom Model Architecture
 

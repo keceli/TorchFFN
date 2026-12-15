@@ -1,11 +1,10 @@
 """
 3D CNN model for Flood-Filling Networks.
 
-This module implements the core FFN3D model with residual blocks, center crop supervision,
-and support for mixed precision training.
+This module implements the core FFN3D model with residual blocks, center crop
+supervision, and support for mixed precision training.
 """
 
-import math
 from typing import Dict, List, Optional, Tuple, Union
 
 import torch
@@ -120,7 +119,7 @@ class FFN3D(nn.Module):
         input_channels: int = 3,  # raw + mask + seed
         stem_channels: int = 32,
         num_blocks: int = 8,
-        block_channels: List[int] = None,
+        block_channels: Optional[List[int]] = None,
         kernel_size: int = 3,
         center_crop_size: Union[int, Tuple[int, int, int]] = 17,
         use_dilation: bool = False,
@@ -194,7 +193,7 @@ class FFN3D(nn.Module):
         # Initialize weights
         self._initialize_weights()
 
-    def _initialize_weights(self):
+    def _initialize_weights(self) -> None:
         """Initialize model weights."""
         for m in self.modules():
             if isinstance(m, nn.Conv3d):
@@ -207,7 +206,8 @@ class FFN3D(nn.Module):
         Forward pass.
 
         Args:
-            x: Input tensor of shape [B, C, D, H, W] where C includes raw + mask + optional seed
+            x: Input tensor of shape [B, C, D, H, W], with raw, mask, and
+                optional seed channels
 
         Returns:
             Logits for center region of shape [B, 1, crop_d, crop_h, crop_w]
